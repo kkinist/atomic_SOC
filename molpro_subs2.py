@@ -68,6 +68,21 @@ def irrep_lookup(PG, irrep):
             return ''
 
 ##
+def irrep_counts_to_string(PG, counts_list):
+    # for point group PG and list of counts by irrep,
+    # return a descriptive string
+    irr_list = []
+    for i, num in enumerate(counts_list):
+        if num < 1:
+            continue
+        irr = i + 1
+        irr_list.append(f'{num}*{irrep_lookup(PG, irr)}')
+    if len(irr_list) > 0:
+        irr_str = ' + '.join(irr_list)
+    else:
+        irr_str = ''
+    return irr_str
+##
 def number_after_string(sstring, linebuf):
     # Given a list of lines of text, search for a line that contains
     #   with string sstring and return the number that follows it
@@ -1759,8 +1774,9 @@ def collect_atomic_terms(dfcas, Ecol):
     tsym = []  # list of term symbols
     El = []    # list of term energies
     spread = []  # list of energy ranges among degenerate states
+    saverecl = []  # list of list of save records (for MRCI states)
     orphans = False
-    for trm, gdf in dfcas.groupby('term'):
+    for trm, gdf in dfcas.sort_values(Ecol).groupby('term'):
         S, L = chem.SL_from_term(trm)
         degen = 2 * L + 1
         nst = len(gdf)
@@ -1782,6 +1798,8 @@ def collect_atomic_terms(dfcas, Ecol):
                 Ll.append(L)
                 s = np.ptp(subdf[Ecol].values)
                 spread.append(s)
+                if 'saverec' in subdf.columns:
+                    saverecl.append(list(subdf.saverec))
     if orphans:
         return None
     scolname = f'{Ecol}_range'
@@ -1793,6 +1811,8 @@ def collect_atomic_terms(dfcas, Ecol):
     dfcasterm = pd.DataFrame({'term': tsym, Ecol: El, scolname: spread,
                               'irrep': irrl, 'L': Ll, 
                               'S': Sl, 'idx': idxl, 'Labels': lbll})
+    if 'saverec' in dfcas.columns:
+        dfcasterm['saverec'] = saverecl
     erel = np.round(chem.AU2CM*(dfcasterm[Ecol] - dfcasterm[Ecol].min()), 1)
     dfcasterm.insert(2, 'Erel', erel)
     dfcasterm = dfcasterm.sort_values(Ecol).reset_index(drop=True)
@@ -2493,7 +2513,8 @@ def build_MRCIs_DF(mrci_seclist, ncas):
             iref0 = np.argmax(abs(mrci_res['coefxmat']), axis=1)  # maximum overlaps
             if len(set(iref0)) < len(iref0):
                 print('*** duplicated reference state ***')
-                print(iref0, type(iref0), type(iref0[0]))
+                print(iref0)
+                print(np.max(abs(mrci_res['coefxmat']), axis=1))
                 print(mrci_res['coefxmat'])
                 inpref0 = input(f'List to replace {iref0} (blank to leave unchanged) ')
                 if inpref0:
