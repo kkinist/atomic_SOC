@@ -233,7 +233,6 @@ def empiricalSOC(A):
     # it is always non-positive
     # result is in wavenumber (cm-1)
     # atomic values from (2J+1)-averaging of NIST AEL data
-    A = elz(A, choice='symbol')
     SOC = {'H': 0, 'He': 0, 'Li': 0, 'Be': 0, 'B': 10.19,
         'C': 29.59, 'N': 0, 'O': 77.97, 'F': 134.71, 'Ne': 0,
         'Na': 0, 'Mg': 0, 'Al': 74.7, 'Si': 149.68, 'P': 0,
@@ -850,7 +849,8 @@ def lnQtrans(T, mass, pressure=1.0e5, deriv=0):
     #   and optionally a pressure (in Pa), return ln(Q), where
     #   Q is the ideal-gas translational partition function.
     # If deriv > 0, return a (1st or 2nd) derivative of TlnQ
-    #   instead of lnQ.     
+    #   instead of lnQ.
+    # mass should be in amu
     Tbad = 4.31 * (mass ** -0.6)
     # this approx is bad unless T >> Tbad
     if T/Tbad < 10:
@@ -915,7 +915,7 @@ def lnQvib(T, freqs, deriv=0):
     #   where Q is the harmonic-oscillator partition function.
     kTh = T * BOLTZMANN / PLANCK  # kT/h expressed in Hz
     lnQ = 0.
-    nu = freqs * 100 # convert to m^-1 (as array)
+    nu = np.array(freqs) * 100 # convert to m^-1 (as array)
     nu = nu * CLIGHT # convert to Hz
     fred = nu / kTh # reduced frequencies
     x = np.exp(-fred)  # exponentiated, reduced frequencies
@@ -989,10 +989,12 @@ def lnQlevels_t(T, energ, degen, mass, pressure=1.0e5, deriv=0):
     lnQ = lnQt + lnQl
     return lnQ
 ##
-def thermo_levels_t(T, energ, degen, mass, pressure=1.0e5):
+def thermo_levels_t(T, energ, degen, mass, pressure=1.0e5,
+                    retQ=False):
     # Return S, Cp, and [H(T)-H(0)] at the specified temperature
     # For a species defined only by explicit levels and degeracies,
     #   plus translation (probably an atom or a diatomic molecule)
+    # 'retQ' to return lnQ also
     if T == 0:
         return 0., 0., 0.,
     lnQ = lnQlevels_t(T, energ, degen, mass, pressure=pressure, deriv=0)
@@ -1003,7 +1005,10 @@ def thermo_levels_t(T, energ, degen, mass, pressure=1.0e5):
     deriv2 = 2 * d + T * d2  # 2nd derivative of TlnQ
     Cp = RGAS + RGAS * T * deriv2
     ddH = RGAS * T * (1 + T * d) / 1000
-    return float(S), float(Cp), float(ddH)
+    if retQ:
+        return float(S), float(Cp), float(ddH), float(lnQ)
+    else:
+        return float(S), float(Cp), float(ddH)
 ##
 
 def typeCoord(crds):
@@ -9094,66 +9099,6 @@ def diatomic_const_fmt(clist=[]):
     fmt.update(cfmt)
     return fmt
 ##
-def fit_bivariate_poly(XY, Z, n, m, A0=None, resids=False, func=False):
-    '''
-    Given 2D array of (x,y) pairs, do least-squares fit to
-      Z = A_ij * (x ** i) * (y ** j)
-      for i in [0, n] and j in [0, m]
-      Optional A0 is initial guess for coefficients
-    Return the coefficients 
-      if 'func', also return the fitted function
-      if 'resids', also return the (signed) residuals (f-Z)
-    '''
-    if A0 is None:
-        A = np.zeros((n+1, m+1))
-    else:
-        A = A0
-    # check dimensions
-    if XY.shape[1] != 2:
-        print(f'*** XY array has width = {XY.shape[1]} but must be 2 ***')
-        return
-    npt = XY.shape[0]
-    if npt != len(Z):
-        print(f'*** XY array length = {XY.shape[0]} but len(Z) = {len(Z)} ***')
-        return
-    if A.shape != (n+1, m+1):
-        print(f'*** Coefficents shape(A) = {A.shape} but should be [{n+1}, {m+1}] ***')
-        # Start from null guess
-        A = np.zeros((n+1, m+1))
-    # Separate X and Y
-    X = XY[:, 0]
-    Y = XY[:, 1]
-    # For scipy.optimize, I need a 1D version of A
-    Aflat = A.flatten()
-    def resid(Aflat, n, m):
-        A = Aflat.reshape((n+1, m+1))
-        zfit = 0.
-        for i in range(n+1):
-            for j in range(m+1):
-                zfit = zfit + A[i, j] * (X ** i) * (Y ** j)
-        return (zfit - Z)
-    # Do the minimization
-    result = optimize.least_squares(resid, Aflat, args=(n, m))
-    if not result.success:
-        print('*** minimization failed ***')
-    if not (func or resids):
-        return result.x.reshape((n+1, m+1))
-    # something extra is requested
-    if not func:
-        # only residuals
-        return result.x.reshape((n+1, m+1)), result.fun
-    # everything
-    A = result.x.reshape((n+1, m+1))
-    def fpoly(xy):
-        x = xy[:, 0]
-        y = xy[:, 1]
-        z = 0.
-        for i in range(n+1):
-            for j in range(m+1):
-                z = z + A[i, j] * (x ** i) * (y ** j)
-        return z
-    return result.x.reshape((n+1, m+1)), result.fun, fpoly
-##
 def c2v_mult(irrl):
     # Given a list of irreps among 'A1', 'A2', 'B1', 'B2', return their product irrep
     irrepl = [irr.upper() for irr in irrl]
@@ -9262,3 +9207,551 @@ def expectation_value(Rprop, prop, R1, wfn1, R2, wfn2, pct=99.99, npt=500):
     pexpec = prod.sum() / (norm1 * norm2)
     return pexpec, [rlo, rhi]
 ##
+def average_magnitudes(xlist):
+    # given a list of possibly complex values, return an array
+    # with all values scaled to have equal magnitude
+    a = np.array(xlist)
+    mavg = np.abs(a).mean()  # mean magnitude
+    if mavg == 0:
+        # all zeros
+        return a
+    else:
+        # special treatment for zero values
+        idx0 = np.argwhere(a == 0).flatten()
+        a[idx0] = mavg
+        mscale = mavg / np.abs(a)
+        newvals = a * mscale
+        return newvals
+##
+
+##### functions to support PtO partition function #####
+def omega_from_label(label):
+    re_om = re.compile(r'(\d\.?\d?)[-+]?$')
+    omega = float(re_om.search(label).group(1))
+    return omega
+
+def TBD_ladder(T, B, D, state, Emax):
+    # return an array of rotational level energies up to energy Emax
+    # also the level degeneracies
+    evec = np.array([])
+    degen = np.array([])
+    omega = omega_from_label(state)
+    Xmax = np.sqrt(B*B - 4*D*(T-Emax))
+    Xmax = (Xmax - B) / (2*D)
+    if Xmax < omega:
+        # something is wrong; look for a local maximum
+        print(f'       Xmax = {Xmax}')
+        if D < 0:
+            # local max is possible
+            Xmax = -B / (2 * D)
+        else:
+            return evec, degen
+    discrim = 1 + 4*(Xmax + omega*omega)
+    if discrim < 0:
+        Jmax = -1
+    else:
+        Jmax = (np.sqrt(discrim) - 1) / 2
+    if np.isnan(Jmax) or (Jmax < omega):
+        # return empties
+        return evec, degen
+    try:
+        jvec = np.arange(Jmax-omega + 1) + omega
+    except ValueError:
+        print(f'>>>> Jmax = {Jmax}, omega = {omega} gives error for state {state} with TBD = {[T,B,D]}')
+    Xvec = jvec * (jvec + 1) - omega**2
+    evec = T + B * Xvec + D * Xvec**2
+    degen = 2*jvec + 1
+    if omega > 0:
+        degen *= 2
+    return evec, degen
+
+def compute_thermo(degen_dict, energy_dict, Ecut, tlist, mass, 
+                   state_list=None, retQ=False, pix=3, alpha=0.01):
+    # compute thermo functions from energy levels and degeneracies
+    # return a DataFrame
+    # state_list is optional list of electronic states to include the the partition function
+    # 'retQ' to include lnQ in the DF
+    # 'pix' and 'alpha' are just for the plot
+    # energy levels above Ecut are discarded after shifting so ground energy = 0
+    
+    if state_list is not None:
+        print('*** Only the following electronic states are included in the partition function ***')
+        print('   ', state_list)
+    # collect all levels in a single flat list
+    degen = []
+    energ = []
+    for descr, d in degen_dict.items():
+        state, v = descr
+        if (state_list is not None) and (state not in state_list):
+            # skip this electronic state
+            continue
+        e = energy_dict[descr]
+        # add to degen[] and energ[]
+        degen.extend(d.tolist())
+        energ.extend(e.tolist())
+    # convert to array
+    degen = np.array(degen)
+    energ = np.array(energ)
+    # set min(E) to zero
+    Emin = energ.min()
+    print(f'Displacing energies by {-Emin:.1f} cm-1')
+    energ -= Emin
+    # enforce energy cutoff
+    degen = degen[energ <= Ecut]
+    energ = energ[energ <= Ecut]
+    print(f'{len(degen)} levels with emax = {energ.max():.1f}')
+    # plot level energies against degeneracies
+    plt.scatter(degen, energ, marker='s', s=pix, alpha=alpha)
+    plt.xlabel('level degeneracy')
+    plt.ylabel('level energy / cm$^{-1}$')
+    plt.show()
+    
+    S = []
+    Cp = []
+    ddH = []
+    lnQ = []
+    for T in tlist:
+        # mass should be in amu
+        if retQ:
+            s, cp, ddh, lnq = thermo_levels_t(T, energ, degen, mass, retQ=True)
+            lnQ.append(lnq)
+        else:
+            s, cp, ddh = thermo_levels_t(T, energ, degen, mass)
+        S.append(s)
+        Cp.append(cp)
+        ddH.append(ddh)
+    # convert thermo functions to a DataFrame
+    df = pd.DataFrame({'T/K': tlist, 'S/(J/K.mol)': S, 'Cp/(J/K.mol)': Cp,
+                      'ddH/(kJ/mol)': ddH})
+    if retQ:
+        df['lnQ'] = lnQ
+    #print('Isotope = {:s}, cutoff energy = {:.1f} cm-1'.format(isotope, cutoff))
+    return df
+
+def de_duplicate_expt(subdf, cols, state):
+    # choose most recent experiment when there is a choice
+    # return a DF
+    vald = {}
+    for col in cols:
+        df = subdf.copy().dropna(subset=[col])
+        # Are there competing experiments?
+        nref = len(set(df.Ref))
+        if nref > 1:
+            # yes; choose the most recent expt
+            df['year'] = [int(ref[-4:]) for ref in df.Ref]
+            iref = df.year.idxmax()
+            print('    Selecting most recent ref of', list(df.Ref), 'for', state, col)
+            vald[col] = [df.at[iref, col]]
+        elif nref == 1:
+            vald[col] = [df[col].values[0]]
+    dfret = pd.DataFrame(vald)
+    return dfret
+
+def extrapol_J(jvec, evec, jmax, cutoff, omega, f_vx=None, vfix=None):
+    # Polynomial extrapolation in J(J+1), order = jmax, up to energy 'cutoff'
+    # Return extended vectors
+    # if 'f_vx' is not None, use that as the extrapolating function
+    # uses global 'omega'
+    if f_vx is None:
+        # use a polynomial to extend an existing series
+        x = jvec * (jvec + 1)
+        ffit = np.polynomial.Polynomial.fit(x, evec, deg=jmax)
+        J = jvec[-1]
+        eprev = evec[-1]
+    else:
+        # generate a new manifold using the provided function
+        J = omega - 1
+        eprev = -np.inf
+    Jnew = []
+    Enew = []
+    while 1:
+        J += 1
+        x = J * (J+1)
+        if f_vx is not None:
+            # this is a new J ladder
+            E = f_vx(vfix, x)
+        else:
+            # extrapolate existing ladder
+            E = ffit(x)
+        if E > cutoff:
+            break
+        if E < eprev:
+            # energies have turned downward; unphysical
+            break
+        Jnew.append(J)
+        Enew.append(E)
+        eprev = E
+    return np.append(jvec, Jnew), np.append(evec, Enew)
+
+# another try with much help from Google AI
+from sklearn.linear_model import LinearRegression, Ridge
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import PolynomialFeatures
+# define the function to be returned
+def fit_bivariate_poly(X, Y, Zmat, degree, ridge_alpha=None):
+    xmesh, ymesh = np.meshgrid(X, Y)
+    xflat = xmesh.ravel()
+    yflat = ymesh.ravel()
+    zflat = Zmat.ravel()
+    xfeatures = np.column_stack((xflat, yflat))
+    #model = make_pipeline(PolynomialFeatures(degree=degree), LinearRegression())
+    model = make_pipeline(PolynomialFeatures(degree=degree), Ridge(alpha=1.0))
+    model.fit(xfeatures, zflat)
+    def get_surface_value(x, y):
+        x_arr = np.asarray(x)
+        y_arr = np.asarray(y)
+        input_features = np.column_stack((x_arr, y_arr)).astype(np.float64)
+        predictions = model.predict(input_features)
+        if np.isscalar(x) and np.isscalar(y):
+            return float(predictions[0])
+        return predictions
+
+    return get_surface_value
+
+# Fitting function generated by Google AI mode
+#from sklearn.preprocessing import PolynomialFeatures
+#from sklearn.linear_model import LinearRegression, Ridge
+def fit_bivariate_poly_old(x_coord, y_coord, Z_matrix, degree, ridge_alpha=None):
+    """
+    Fits a bivariate polynomial to grid data and returns a callable function.
+    
+    Parameters:
+        x_coord (array-like): 1D array of x-coordinates (length matches Z columns).
+        y_coord (array-like): 1D array of y-coordinates (length matches Z rows).
+        Z_matrix (array-like): 2D array of z-values with shape (len(y), len(x)).
+        degree (int): The degree of the polynomial fit.
+        ridge_alpha (float, optional): Regularization strength. Use if degree > 2 
+                                       to prevent numerical instability.
+                                       
+    Returns:
+        poly_func (callable): A function f(x, y) that evaluates the fitted surface.
+    """
+    # 1. Align the coordinates with the Z matrix structure
+    X_mesh, Y_mesh = np.meshgrid(x_coord, y_coord)
+    
+    # 2. Flatten into 1D columns using .ravel() for memory efficiency
+    X_flat = X_mesh.ravel()
+    Y_flat = Y_mesh.ravel()
+    Z_flat = np.asarray(Z_matrix).ravel()
+    
+    XY_design = np.column_stack((X_flat, Y_flat))
+    
+    # 3. Setup and transform features
+    poly = PolynomialFeatures(degree=degree, include_bias=True)
+    XY_poly = poly.fit_transform(XY_design)
+    
+    # 4. Fit the linear model
+    if ridge_alpha is not None:
+        model = Ridge(alpha=ridge_alpha)
+    else:
+        model = LinearRegression()
+        
+    model.fit(XY_poly, Z_flat)
+    
+    # 5. Define and return the dynamic evaluation function
+    def poly_func(x_val, y_val):
+        """Evaluates the fitted bivariate polynomial at given x and y values."""
+        # Ensure inputs are numpy arrays for robust broadcasting
+        x_arr = np.asarray(x_val)
+        y_arr = np.asarray(y_val)
+        
+        # Flatten inputs to process them through scikit-learn
+        orig_shape = np.broadcast(x_arr, y_arr).shape
+        X_eval = np.column_stack((x_arr.ravel(), y_arr.ravel()))
+        
+        # Transform and predict
+        X_eval_poly = poly.transform(X_eval)
+        predictions = model.predict(X_eval_poly)
+        
+        # Reshape back to the user's input structure
+        return predictions.reshape(orig_shape) if orig_shape else float(predictions[0])
+
+    # Attach metadata directly to the function object for quick debugging
+    poly_func.coef_ = model.coef_
+    poly_func.intercept_ = model.intercept_
+    poly_func.feature_names_ = poly.get_feature_names_out(['x', 'y'])
+   
+    return poly_func
+
+# More general fitting function also generated by Google AI mode
+def fit_bivariate_poly_independent(x_coord, y_coord, Z_matrix, degree_x, degree_y, ridge_alpha=None):
+    """
+    Fits a bivariate polynomial with independent orders for x and y.
+    Returns a function f(x,y)
+    
+    Parameters:
+        x_coord (array-like): 1D array of x-coordinates (columns of Z).
+        y_coord (array-like): 1D array of y-coordinates (rows of Z).
+        Z_matrix (array-like): 2D array of z-values with shape (len(y), len(x)).
+        degree_x (int): Maximum polynomial degree for x.
+        degree_y (int): Maximum polynomial degree for y.
+        ridge_alpha (float, optional): Regularization strength if needed.
+    """
+    # 1. Align the coordinates with the Z matrix structure
+    X_mesh, Y_mesh = np.meshgrid(x_coord, y_coord, indexing='ij')
+    X_flat = X_mesh.ravel()
+    Y_flat = Y_mesh.ravel()
+    Z_flat = np.asarray(Z_matrix).ravel()
+    
+    # 2. Build custom feature powers using NumPy broadcasting
+    # Generates all (d, k) pairs for x^d * y^k
+    powers = [(d, k) for d in range(degree_x + 1) for k in range(degree_y + 1)]
+    
+    # Exclude the (0,0) intercept term because LinearRegression handles it natively
+    powers = [p for p in powers if p != (0, 0)]
+    
+    # Create the design matrix column by column using fast vector math
+    XY_poly = np.column_stack([ (X_flat**d) * (Y_flat**k) for d, k in powers ])
+    
+    # 3. Fit the linear model
+    model = Ridge(alpha=ridge_alpha) if ridge_alpha is not None else LinearRegression()
+    model.fit(XY_poly, Z_flat)
+    
+    # 4. Define the dynamic evaluation function
+    def poly_func(x_val, y_val):
+        x_arr = np.asarray(x_val)
+        y_arr = np.asarray(y_val)
+        
+        orig_shape = np.broadcast(x_arr, y_arr).shape
+        X_eval_flat = x_arr.ravel()
+        Y_eval_flat = y_arr.ravel()
+        
+        # Build the exact same feature structure for the inputs
+        X_eval_poly = np.column_stack([ (X_eval_flat**d) * (Y_eval_flat**k) for d, k in powers ])
+        predictions = model.predict(X_eval_poly)
+        
+        return predictions.reshape(orig_shape) if orig_shape else float(predictions)
+
+    # Attach feature names and weights to the function metadata
+    poly_func.feature_names_ = [f"x^{d}*y^{k}" for d, k in powers]
+    poly_func.coef_ = model.coef_
+    poly_func.intercept_ = model.intercept_
+    
+    return poly_func
+
+def polyfit_vJ(dfstate, Jcol, degree):
+    # Fit data to a bivariate polynomial in (v**i)[J(J+1)**j]
+    # Return a callable function of (v, J(J+1))
+    # use the highest values of v that have enough data
+    # dfstate is a DataFrame of energies with columns=v and 
+    #   column Jcol = J
+    mindat = degree + 1
+    cols = list(dfstate.columns)
+    while 1:
+        df = dfstate[cols].dropna()  # drop rows with missing data
+        if len(df > mindat + 5):  # extra 5
+            # big enough in J
+            break
+        # drop the highest v and try again
+        cols.pop()
+        if len(cols) < degree + 2:
+            print('*** not enough J levels for polyfit_vJ() ***')
+            return None
+    v = cols[1:]
+    df['JJ1'] = df[Jcol] * (df[Jcol] + 1)
+    x = df.JJ1.values
+    Z = df[v].values
+    # f_fit is a callable function of (v, J)
+    if len(v) < mindat:
+        # not enough vibrational levels; use a mixed-order polynomial
+        ordx = degree
+        ordv = len(v) - 1
+        print(f'\n    --- reduced (order in v) = {ordv} ---')
+        #f_fit = fit_bivariate_poly_independent(v, x, Z, ordv, ordx)
+        coeffs, resids, f_fit = fit_bivariate_poly_slow(v, x, Z, ordv, ordx, func=True)
+    else:
+        #f_fit = fit_bivariate_poly(v, x, Z, degree)
+        coeffs, resids, f_fit = fit_bivariate_poly_slow(v, x, Z, degree, degree, func=True)
+    return f_fit
+
+def polyfit_vJ_2pow(dfstate, Jcol, degree_v, degree_x):
+    # Fit data to a bivariate polynomial in (v**i)[J(J+1)**j]
+    # Return a callable function of (v, X=J(J+1))
+    # dfstate is a DataFrame of energies with columns=v and 
+    #   column Jcol = J
+    cols = list(dfstate.columns)
+    while 1:
+        df = dfstate[cols].dropna()  # drop rows with missing data
+        if len(df > degree_x + 1):
+            # big enough in J
+            break
+        # drop the highest v and try again
+        cols.pop()
+        if len(cols) < degree_v + 2:
+            print('*** not enough v levels for polyfit_vJ_2pow() ***')
+            return None
+    v = cols[1:]
+    x = (df[Jcol] * (df[Jcol] + 1)).values
+    Z = df[v].values
+    # f_fit is a callable function of (v, J)
+    if len(v) < degree_v + 1:
+        # not enough vibrational levels; use a mixed-order polynomial
+        ordx = degree_x
+        ordv = len(v) - 1
+        print(f'\n    --- reduced (order in v) = {ordv} ---')
+        #f_fit = fit_bivariate_poly_independent(v, x, Z, ordv, ordx)
+        coeffs, resids, f_fit = fit_bivariate_poly_slow(v, x, Z, ordv, ordx, func=True)
+    else:
+        #f_fit = fit_bivariate_poly(v, x, Z, degree)
+        coeffs, resids, f_fit = fit_bivariate_poly_slow(v, x, Z, degree_v, degree_x, func=True)
+    return f_fit
+
+def fit_bivariate_poly_slow(Vgrid, Xgrid, Zmat, n, m, A0=None, resids=False, func=False):
+    '''
+    Given grid-edge values V and X=J*(J+1), do least-squares fit to
+      Z = A_ij * (V ** i) * (X ** j)
+      for i in [0, n] and j in [0, m]
+      Optional A0 is initial guess for coefficients
+    Return the coefficients 
+      if 'func', also return the fitted function
+      if 'resids', also return the (signed) residuals (f-Z)
+    '''
+    Vgrid = np.asarray(Vgrid).astype(float)  # columns (values of v)
+    Xgrid = np.asarray(Xgrid).astype(float)  # rows (values of J*(J+1))
+    if A0 is None:
+        A = np.zeros((n+1, m+1))
+    else:
+        A = A0
+    # check dimensions
+    if Zmat.shape != (Xgrid.shape[0], Vgrid.shape[0]):
+        print(f'*** X.shape = {Xgrid.shape} and V.shape = {Vgrid.shape} but Z.shape = {Zmat.shape} ***')
+        return
+    if A.shape != (n+1, m+1):
+        print(f'*** Coefficents shape(A) = {A.shape} but should be [{n+1}, {m+1}] ***')
+        # Start from null guess
+        A = np.zeros((n+1, m+1))
+    # Flatten and align the arrays
+    xmesh, vmesh = np.meshgrid(Xgrid, Vgrid, indexing='ij')
+    X = xmesh.ravel()
+    V = vmesh.ravel()
+    Z = Zmat.ravel()
+    
+    # For scipy.optimize, I need a 1D version of A
+    Aflat = A.flatten()
+    def resid(Aflat, n, m):
+        A = Aflat.reshape((n+1, m+1))
+        zfit = 0.
+        for i in range(n+1):
+            for j in range(m+1):
+                zfit = zfit + A[i, j] * (V ** i) * (X ** j)
+        return (zfit - Z)
+    # Do the minimization
+    result = optimize.least_squares(resid, Aflat, args=(n, m))
+    if not result.success:
+        print('*** minimization failed ***')
+    if not (func or resids):
+        return result.x.reshape((n+1, m+1))
+    # something extra is requested
+    if not func:
+        # only residuals
+        return result.x.reshape((n+1, m+1)), result.fun
+    # everything
+    A = result.x.reshape((n+1, m+1))
+    def fpoly(x, y):
+        z = 0.
+        for i in range(n+1):
+            for j in range(m+1):
+                z = z + A[i, j] * (x ** i) * (y ** j)
+        return z
+    return result.x.reshape((n+1, m+1)), result.fun, fpoly
+
+# some below that I probably won't use
+def biquadratic_fit(Vgrid, Xgrid, Zmat):
+    # low-brow fit; from Google AI more or less
+    # rescale V and X to same range
+    Vgrid = np.asarray(Vgrid, dtype=np.float64)
+    Xgrid = np.asarray(Xgrid, dtype=np.float64)
+    Zmat = np.asarray(Zmat, dtype=np.float64)
+    v_min = Vgrid.min()
+    x_min = Xgrid.min()
+    v_range = np.ptp(Vgrid)
+    x_range = np.ptp(Xgrid)
+    v_range = v_range if v_range != 0 else 1.0
+    x_range = x_range if x_range != 0 else 1.0
+    Vs = (Vgrid - v_min) / v_range
+    Xs = (Xgrid - x_min) / x_range
+    Xmesh, Vmesh = np.meshgrid(Xs, Vs, indexing='ij')
+    V = Vmesh.ravel()
+    X = Xmesh.ravel()
+    Z = Zmat.ravel()
+    print(f'\n>>>shapes V = {V.shape}, X = {X.shape}, Z = {Z.shape}')
+    A = np.column_stack([np.ones_like(X), V, X, V**2, V*X, X**2])
+    #coeffs, _, _, _ = np.linalg.lstsq(A, Z, rcond=None)
+    coeffs = np.linalg.pinv(A) @ Z
+    # the function to return
+    def eval_poly(v_grid, x_grid):
+        vs = (v_grid - v_min) / v_range
+        xs = (x_grid - x_min) / x_range
+        retval = coeffs[0] + coeffs[1]*vs + coeffs[2]*xs + \
+            coeffs[3]*vs**2 + coeffs[4]*vs*xs + coeffs[5]*xs**2
+        return retval
+    return coeffs, eval_poly
+
+# another attempt from Google AI
+from scipy.optimize import lsq_linear
+
+def train_unscaled_biquadratic(x_raw, y_raw, z_raw):
+    print('\nShapes for X, Y, Z:', x_raw.shape, y_raw.shape, z_raw.shape)
+    # 1. Enforce floating point data types
+    x_raw = np.asarray(x_raw, dtype=float)
+    y_raw = np.asarray(y_raw, dtype=float)
+    z_raw = np.asarray(z_raw, dtype=float)
+    # convert from tabular format
+    ymesh, xmesh = np.meshgrid(y_raw, x_raw, indexing='ij')
+    X = xmesh.ravel()
+    Y = ymesh.ravel()
+    Z = z_raw.ravel()
+    # 2. Build the RAW design matrix (No scaling transformations)
+    A = np.column_stack((np.ones_like(X), X, Y, X**2, X*Y, Y**2))
+    # 3. Solve using Scipy's robust linear least squares solver
+    # This algorithm is structurally immune to the LinAlgError SVD crash.
+    # lsq_linear natively deals with highly mismatched column scales.
+    res = lsq_linear(A, Z)
+    coefficients = res.x
+    # 4. Return an evaluation function operating purely on the raw scale
+    def f(x_val, y_val):
+        x_arr = np.asarray(x_val, dtype=float)
+        y_arr = np.asarray(y_val, dtype=float)
+        c0, c1, c2, c3, c4, c5 = coefficients
+        # Evaluates using the exact raw coefficients, matching Excel's math shape
+        return (c0 + 
+                c1 * x_arr + 
+                c2 * y_arr + 
+                c3 * (x_arr**2) + 
+                c4 * (x_arr * y_arr) + 
+                c5 * (y_arr**2))
+    return f
+
+def extrap_vJ(dfstate, Jcol):
+    '''
+    Fit data to a biquadratic polynomial in (v**i)[J(J+1)**j]
+    Return a callable function of (v, J(J+1))
+    dfstate is a DataFrame of energies with columns=v and 
+      has J values in column Jcol
+    '''
+    cols = list(dfstate.columns)
+    while 1:
+        df = dfstate[cols].dropna()  # drop rows with missing data
+        if len(df > 5):
+            # big enough in J
+            break
+        # drop the highest v and try again
+        cols.pop()
+        if len(cols) < degree_v + 1:
+            print('*** not enough levels for extrap_vJ() ***')
+            return None
+    v = cols[1:]
+    V = np.array(v, dtype=float)
+    jvals = df[Jcol].values.astype(float)
+    X = jvals * (jvals + 1)
+    Z = df[v].values
+    # f_fit will be a callable function of (v, X)
+    if len(v) < 3:
+        # not enough vibrational levels; use a lower-order polynomial
+        chem.print_err('', f'len(v) is only {len(v)}', halt=False)
+        return None
+    coeffs, f_fit = biquadratic_fit(V, X, Z)
+    #f_fit = train_unscaled_biquadratic(V, X, Z)
+    return f_fit
+
+##### end of functions for PtO partition function  #####
